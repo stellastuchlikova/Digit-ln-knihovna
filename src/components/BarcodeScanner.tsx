@@ -72,6 +72,7 @@ export const BarcodeScanner: React.FC<BarcodeScannerProps> = ({ onScanSuccess, o
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const barcodeScannerRef = useRef<Html5Qrcode | null>(null);
+  const cameraReleaseRef = useRef<Promise<void>>(Promise.resolve());
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const onScanSuccessRef = useRef(onScanSuccess);
   const onScanErrorRef = useRef(onScanError);
@@ -113,6 +114,8 @@ export const BarcodeScanner: React.FC<BarcodeScannerProps> = ({ onScanSuccess, o
 
     const startScanner = async () => {
       try {
+        await cameraReleaseRef.current.catch(() => undefined);
+        if (cancelled) return;
         if (!window.isSecureContext) throw new Error('insecure-context');
         scanner = new Html5Qrcode('reader', { formatsToSupport: BOOK_BARCODE_FORMATS, verbose: false });
         barcodeScannerRef.current = scanner;
@@ -133,7 +136,7 @@ export const BarcodeScanner: React.FC<BarcodeScannerProps> = ({ onScanSuccess, o
         try {
           // html5-qrcode accepts a facingMode string (or { exact }), not { ideal }.
           await scanner.start(
-            selectedCameraId || { facingMode },
+            selectedCameraId || { facingMode: { exact: facingMode } },
             {
               fps: 18,
               aspectRatio: 1.777,
@@ -170,8 +173,14 @@ export const BarcodeScanner: React.FC<BarcodeScannerProps> = ({ onScanSuccess, o
         try {
           const settings = scanner.getRunningTrackSettings();
           if (!cancelled) setActiveCameraId(settings.deviceId || selectedCameraId);
-          const cameras = await Html5Qrcode.getCameras();
-          if (!cancelled) setAvailableCameras(cameras.map(camera => ({ id: camera.id, label: camera.label })));
+          // Html5Qrcode.getCameras() opens a second getUserMedia stream in v2.3.8.
+          // Enumerate directly after permission so Safari's active rear stream is not disturbed.
+          const devices = await navigator.mediaDevices.enumerateDevices();
+          if (!cancelled) {
+            setAvailableCameras(devices
+              .filter(device => device.kind === 'videoinput' && device.deviceId)
+              .map(device => ({ id: device.deviceId, label: device.label })));
+          }
         } catch {
           // Camera labels are optional in Safari; scanning should continue without them.
         }
@@ -194,11 +203,14 @@ export const BarcodeScanner: React.FC<BarcodeScannerProps> = ({ onScanSuccess, o
     return () => {
       cancelled = true;
       if (scanner) {
-        if (scanner.isScanning) {
-          void scanner.stop().then(() => scanner?.clear()).catch(() => undefined);
-        } else {
-          try { scanner.clear(); } catch { /* already cleared */ }
-        }
+        const scannerToClose = scanner;
+        const closeScanner = async () => {
+          if (scannerToClose.isScanning) {
+            try { await scannerToClose.stop(); } catch { /* already stopping */ }
+          }
+          try { scannerToClose.clear(); } catch { /* already cleared */ }
+        };
+        cameraReleaseRef.current = cameraReleaseRef.current.then(closeScanner, closeScanner);
       }
       if (barcodeScannerRef.current === scanner) barcodeScannerRef.current = null;
     };

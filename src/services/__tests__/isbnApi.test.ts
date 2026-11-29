@@ -9,6 +9,7 @@ import {
   extractDescriptionFromKnihovnyRecord,
   parseKnihovnyCzRecord,
   fetchFromKnihovnyCz,
+  fetchBookByIsbn,
   fetchSummaryFromKnihovnyCz
 } from '../isbnApi';
 
@@ -129,6 +130,72 @@ describe('ISBN & Knihovny.cz API utilities', () => {
         coverUrl: undefined,
         pageCount: 218,
         language: 'cs'
+      });
+    });
+  });
+
+  describe('genres for scanned ISBNs', () => {
+    const isbn = '9788025703670';
+    const record = sampleApiResponse.records[0];
+    const response = (payload: object) => new Response(JSON.stringify(payload));
+
+    it('prefers Czech genre/form headings over unrelated topics', async () => {
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(response({
+        records: [{
+          ...record,
+          subjects: [['historie'], ['dějiny'], ['české detektivní romány']],
+          subjectsExtended: [
+            { heading: ['historie'], type: 'topic' },
+            { heading: ['české detektivní romány'], type: 'genre/form' }
+          ]
+        }]
+      }));
+
+      expect((await fetchBookByIsbn(isbn))?.categories).toEqual(['🔍 Detektivky & Thrillery']);
+      const params = new URL(String(fetchSpy.mock.calls[0][0])).searchParams;
+      expect(params.getAll('field[]')).toEqual(expect.arrayContaining(['subjects', 'subjectsExtended']));
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('uses nested Czech subject headings when explicit genre fields are absent', () => {
+      const parsed = parseKnihovnyCzRecord({
+        ...record,
+        subjects: [['čeština'], ['učebnice pro základní školy']]
+      }, isbn);
+      expect(parsed.categories).toEqual(['🎓 Edukační & Učební literatura']);
+    });
+
+    it('treats Czech psychological novels as fiction', () => {
+      const parsed = parseKnihovnyCzRecord({
+        ...record,
+        subjects: [['psychologické romány']]
+      }, isbn);
+      expect(parsed.categories).toEqual(['📖 Romány & Beletrie']);
+    });
+
+    it('enriches the primary record from the matching Google Books edition', async () => {
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(response(sampleApiResponse))
+        .mockResolvedValueOnce(response({ items: [
+          { volumeInfo: { categories: ['History'], industryIdentifiers: [{ type: 'ISBN_13', identifier: '9788020719808' }] } },
+          { volumeInfo: { title: 'Alternate title', categories: ['Young Adult Fiction / Fantasy'], industryIdentifiers: [{ type: 'ISBN_10', identifier: '8025703671' }] } }
+        ] }));
+
+      expect(await fetchBookByIsbn(isbn)).toMatchObject({
+        title: record.title,
+        categories: ['🚀 Sci-fi & Fantasy', '🧸 Pro děti & Mládež']
+      });
+    });
+
+    it('continues to Open Library when Google Books is unreachable', async () => {
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(response(sampleApiResponse))
+        .mockRejectedValueOnce(new Error('Network unavailable'))
+        .mockResolvedValueOnce(response({
+          [`ISBN:${isbn}`]: { subjects: [{ name: 'Martial training' }, { name: 'Self-help' }] }
+        }));
+
+      expect(await fetchBookByIsbn(isbn)).toMatchObject({
+        title: record.title,
+        categories: ['🧘 Osobní rozvoj & Životní styl']
       });
     });
   });

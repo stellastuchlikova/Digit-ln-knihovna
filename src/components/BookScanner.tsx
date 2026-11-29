@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import type { Book } from '../types/book';
-import { PREDEFINED_GENRES, DEFAULT_GENRE } from '../constants/genres';
+import { PREDEFINED_GENRES, DEFAULT_GENRE, hasAssignedGenres } from '../constants/genres';
 import { fetchBookByIsbn, searchBooksByTitleOrAuthor } from '../services/isbnApi';
 import { checkForDuplicates, type DuplicateCheckResult } from '../services/duplicateDetection';
 import { isValidIsbn10, isValidIsbn13, normalizeIsbn } from '../services/isbnExtractor';
@@ -75,14 +75,17 @@ export const BookScanner: React.FC<BookScannerProps> = ({ books, onBookAdded, on
     setSearchResults([]);
 
     try {
-      // Prefer the library's own catalogue. This is instant and also works offline.
+      // Keep local details and look up genres only if the book is unclassified.
       const localBook = books.find(book => book.isbn && toIsbn13(book.isbn) === cleanIsbn);
       if (localBook) {
+        const categories = !hasAssignedGenres(localBook.categories) && navigator.onLine
+          ? (await fetchBookByIsbn(cleanIsbn))?.categories
+          : localBook.categories;
         setFormData({
           isbn: localBook.isbn || cleanIsbn,
           title: localBook.title,
           authors: localBook.authors?.length ? localBook.authors : [''],
-          categories: localBook.categories?.length ? localBook.categories : [DEFAULT_GENRE],
+          categories: hasAssignedGenres(categories) ? categories : [DEFAULT_GENRE],
           publishedDate: localBook.publishedDate || '',
           publisher: localBook.publisher || '',
           edition: localBook.edition || '',
@@ -335,6 +338,9 @@ export const BookScanner: React.FC<BookScannerProps> = ({ books, onBookAdded, on
         coverUrl: duplicateModal.pendingBook.coverUrl || duplicateModal.result.existingBook.coverUrl,
         pageCount: duplicateModal.pendingBook.pageCount || duplicateModal.result.existingBook.pageCount,
         description: duplicateModal.pendingBook.description || duplicateModal.result.existingBook.description,
+        categories: hasAssignedGenres(duplicateModal.pendingBook.categories)
+          ? duplicateModal.pendingBook.categories
+          : duplicateModal.result.existingBook.categories,
         rating: duplicateModal.pendingBook.rating || duplicateModal.result.existingBook.rating,
         updatedAt: new Date().toISOString()
       };

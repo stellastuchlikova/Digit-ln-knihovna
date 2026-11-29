@@ -1,3 +1,4 @@
+import { hasAssignedGenres } from './constants/genres';
 import React, { useState, useEffect } from 'react';
 import type { Book, ActiveTab } from './types/book';
 import { getStoredBooks, saveBooks, enrichStoredBooksOnline } from './services/storage';
@@ -121,6 +122,22 @@ export const App: React.FC = () => {
     const updated = books.map(b => (b.id === updatedBook.id ? updatedBook : b));
     setBooks(updated);
     saveBooks(updated);
+  };
+
+  const handleAssignGenres = (assignments: ReadonlyMap<string, string[]>) => {
+    let updatedCount = 0;
+    const updatedAt = new Date().toISOString();
+    const updated = getStoredBooks().map(book => {
+      const categories = assignments.get(book.id);
+      if (!categories || hasAssignedGenres(book.categories)) return book;
+      updatedCount++;
+      return { ...book, categories, updatedAt };
+    });
+    if (updatedCount > 0) {
+      saveBooks(updated);
+      setBooks(updated);
+    }
+    return updatedCount;
   };
 
   const handleBookDeleted = (id: string) => {
@@ -414,6 +431,7 @@ export const App: React.FC = () => {
           <BookDatabase
             books={books}
             onUpdateBook={handleBookUpdated}
+            onAssignGenres={handleAssignGenres}
             onDeleteBook={handleBookDeleted}
             onSelectScannerTab={() => setActiveTab('scanner')}
           />

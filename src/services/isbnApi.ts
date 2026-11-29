@@ -1,3 +1,4 @@
+import { autoClassifyBookGenres } from './databazeKnihApi';
 import type { Book } from '../types/book';
 import { mapCategoriesToPredefinedGenres, hasAssignedGenres } from '../constants/genres';
 import { findBookDescription } from './bookDescriptions';
@@ -523,6 +524,9 @@ export async function fetchBookByIsbn(isbn: string): Promise<Partial<Book> | nul
       if (desc) {
         bookResult.description = desc;
       }
+    }
+    if (!hasAssignedGenres(bookResult.categories)) {
+      bookResult.categories = await autoClassifyBookGenres(bookResult);
     }
     return bookResult;
   }

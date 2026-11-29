@@ -43,8 +43,8 @@ describe('DatabazeKnih.cz Genre Mapping & Categorization', () => {
     it('maps english international categories (Google/OpenLibrary)', () => {
       expect(mapCategoriesToPredefinedGenres(['Science Fiction / Cyberpunk'])).toEqual(['🚀 Sci-fi & Fantasy']);
       expect(mapCategoriesToPredefinedGenres(['Juvenile Fiction / Fantasy'])).toEqual([
-        '🧸 Pro děti & Mládež',
-        '🚀 Sci-fi & Fantasy'
+        '🚀 Sci-fi & Fantasy',
+        '🧸 Pro děti & Mládež'
       ]);
     });
   });

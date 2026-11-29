@@ -5,8 +5,12 @@ import {
   cleanAuthorName,
   parseYearFromPublicationDates,
   parsePageCountFromPhysicalDescriptions,
+  cleanDescriptionText,
+  extractDescriptionFromKnihovnyRecord,
   parseKnihovnyCzRecord,
-  fetchFromKnihovnyCz
+  fetchFromKnihovnyCz,
+  fetchBookByIsbn,
+  fetchSummaryFromKnihovnyCz
 } from '../isbnApi';
 
 const sampleApiResponse = {
@@ -27,7 +31,8 @@ const sampleApiResponse = {
       isbns: ["978-80-257-0367-0"],
       issns: [],
       cnb: "cnb002163342",
-      formats: ["0/BOOKS/"]
+      formats: ["0/BOOKS/"],
+      summary: ["<p>Poutavé vyprávění ze staré Provence plné básní a příběhů.</p>"]
     }
   ],
   status: "OK"
@@ -86,6 +91,25 @@ describe('ISBN & Knihovny.cz API utilities', () => {
     });
   });
 
+  describe('cleanDescriptionText & extractDescriptionFromKnihovnyRecord', () => {
+    it('strips html tags and trims description text', () => {
+      expect(cleanDescriptionText('<p>Krásná <b>kniha</b> &amp; příběh.</p>')).toBe('Krásná kniha & příběh.');
+    });
+
+    it('extracts summary array into joined text', () => {
+      const record = {
+        summary: ['První odstavec děje.', 'Druhý odstavec děje.']
+      };
+      expect(extractDescriptionFromKnihovnyRecord(record)).toBe('První odstavec děje.\n\nDruhý odstavec děje.');
+    });
+
+    it('falls back to description or notes if summary is not present', () => {
+      expect(extractDescriptionFromKnihovnyRecord({ description: 'Popis z pole description' })).toBe('Popis z pole description');
+      expect(extractDescriptionFromKnihovnyRecord({ notes: ['Poznámka o ději'] })).toBe('Poznámka o ději');
+      expect(extractDescriptionFromKnihovnyRecord({})).toBe('');
+    });
+  });
+
   describe('parseKnihovnyCzRecord', () => {
     it('correctly maps raw JSON record from Knihovny.cz to Partial<Book>', () => {
       const record = sampleApiResponse.records[0];
@@ -102,11 +126,97 @@ describe('ISBN & Knihovny.cz API utilities', () => {
         categories: ['❓ Ostatní / Nezařazeno'],
         publishedDate: '2011',
         publisher: 'Argo',
-        description: '',
+        description: 'Poutavé vyprávění ze staré Provence plné básní a příběhů.',
         coverUrl: undefined,
         pageCount: 218,
         language: 'cs'
       });
+    });
+  });
+
+  describe('genres for scanned ISBNs', () => {
+    const isbn = '9788025703670';
+    const record = sampleApiResponse.records[0];
+    const response = (payload: object) => new Response(JSON.stringify(payload));
+
+    it('prefers Czech genre/form headings over unrelated topics', async () => {
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(response({
+        records: [{
+          ...record,
+          subjects: [['historie'], ['dějiny'], ['české detektivní romány']],
+          subjectsExtended: [
+            { heading: ['historie'], type: 'topic' },
+            { heading: ['české detektivní romány'], type: 'genre/form' }
+          ]
+        }]
+      }));
+
+      expect((await fetchBookByIsbn(isbn))?.categories).toEqual(['🔍 Detektivky & Thrillery']);
+      const params = new URL(String(fetchSpy.mock.calls[0][0])).searchParams;
+      expect(params.getAll('field[]')).toEqual(expect.arrayContaining(['subjects', 'subjectsExtended']));
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('uses nested Czech subject headings when explicit genre fields are absent', () => {
+      const parsed = parseKnihovnyCzRecord({
+        ...record,
+        subjects: [['čeština'], ['učebnice pro základní školy']]
+      }, isbn);
+      expect(parsed.categories).toEqual(['🎓 Edukační & Učební literatura']);
+    });
+
+    it('treats Czech psychological novels as fiction', () => {
+      const parsed = parseKnihovnyCzRecord({
+        ...record,
+        subjects: [['psychologické romány']]
+      }, isbn);
+      expect(parsed.categories).toEqual(['📖 Romány & Beletrie']);
+    });
+
+    it('enriches the primary record from the matching Google Books edition', async () => {
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(response(sampleApiResponse))
+        .mockResolvedValueOnce(response({ items: [
+          { volumeInfo: { categories: ['History'], industryIdentifiers: [{ type: 'ISBN_13', identifier: '9788020719808' }] } },
+          { volumeInfo: { title: 'Alternate title', categories: ['Young Adult Fiction / Fantasy'], industryIdentifiers: [{ type: 'ISBN_10', identifier: '8025703671' }] } }
+        ] }));
+
+      expect(await fetchBookByIsbn(isbn)).toMatchObject({
+        title: record.title,
+        categories: ['🚀 Sci-fi & Fantasy', '🧸 Pro děti & Mládež']
+      });
+    });
+
+    it('continues to Open Library when Google Books is unreachable', async () => {
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(response(sampleApiResponse))
+        .mockRejectedValueOnce(new Error('Network unavailable'))
+        .mockResolvedValueOnce(response({
+          [`ISBN:${isbn}`]: { subjects: [{ name: 'Martial training' }, { name: 'Self-help' }] }
+        }));
+
+      expect(await fetchBookByIsbn(isbn)).toMatchObject({
+        title: record.title,
+        categories: ['🧘 Osobní rozvoj & Životní styl']
+      });
+    });
+  });
+
+  describe('fetchSummaryFromKnihovnyCz', () => {
+    it('fetches summary by ISBN', async () => {
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+        new Response(JSON.stringify(sampleApiResponse), { status: 200 })
+      );
+
+      const summary = await fetchSummaryFromKnihovnyCz({ isbn: '978-80-257-0367-0' });
+      expect(summary).toBe('Poutavé vyprávění ze staré Provence plné básní a příběhů.');
+    });
+
+    it('fetches summary by title when ISBN is absent', async () => {
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+        new Response(JSON.stringify(sampleApiResponse), { status: 200 })
+      );
+
+      const summary = await fetchSummaryFromKnihovnyCz({ title: 'Životy slavných a starých provensálských básníků' });
+      expect(summary).toBe('Poutavé vyprávění ze staré Provence plné básní a příběhů.');
     });
   });
 

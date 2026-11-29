@@ -1,19 +1,19 @@
 import React, { useMemo, useState } from 'react';
 import type { Book, ViewMode, BookFilter } from '../types/book';
-import { PREDEFINED_GENRES, DEFAULT_GENRE } from '../constants/genres';
+import { PREDEFINED_GENRES, hasAssignedGenres } from '../constants/genres';
 import { autoClassifyBookGenres } from '../services/databazeKnihApi';
 import { BookDetailModal } from './BookDetailModal';
 import { BookCover } from './BookCover';
 import { StarRating } from './StarRating';
 import {
   Search, Filter, LayoutGrid, List, CheckCircle2, XCircle,
-  Trash2, Eye, User, Tag, BookOpen, ArrowUpDown, Sparkles, Layers,
-  RefreshCw, Check
+  Trash2, Eye, User, Tag, BookOpen, ArrowUpDown, Sparkles, Layers, X, RefreshCw, Check
 } from 'lucide-react';
 
 interface BookDatabaseProps {
   books: Book[];
   onUpdateBook: (book: Book) => void;
+  onAssignGenres: (assignments: ReadonlyMap<string, string[]>) => number;
   onDeleteBook: (id: string) => void;
   onSelectScannerTab: () => void;
 }
@@ -21,6 +21,7 @@ interface BookDatabaseProps {
 export const BookDatabase: React.FC<BookDatabaseProps> = ({
   books,
   onUpdateBook,
+  onAssignGenres,
   onDeleteBook,
   onSelectScannerTab
 }) => {
@@ -82,11 +83,13 @@ export const BookDatabase: React.FC<BookDatabaseProps> = ({
   const filteredBooks = useMemo(() => {
     return books.filter(book => {
       // Search text (matches title, author, or isbn)
-      const query = filters.searchQuery.toLowerCase().trim();
-      const matchesQuery = !query ||
-        book.title.toLowerCase().includes(query) ||
-        book.authors.some(a => a.toLowerCase().includes(query)) ||
-        book.isbn.toLowerCase().includes(query);
+      const normalize = (value: string) => value.toLocaleLowerCase('cs').normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+      const query = normalize(filters.searchQuery).trim();
+      const searchableText = normalize([
+        book.title, ...book.authors, book.isbn, book.publisher || '',
+        book.description || '', book.categories.join(' '), book.notes || ''
+      ].join(' '));
+      const matchesQuery = !query || query.split(/\s+/).every(term => searchableText.includes(term));
 
       // Category filter
       const matchesCategory = !filters.selectedCategory ||
@@ -146,36 +149,18 @@ export const BookDatabase: React.FC<BookDatabaseProps> = ({
     setIsClassifying(true);
     setClassifySuccess(null);
 
-    let updatedCount = 0;
     try {
+      const assignments = new Map<string, string[]>();
       for (const book of books) {
-        // Classify if book has default/empty genre or needs re-mapping
-        const classified = await autoClassifyBookGenres({
-          isbn: book.isbn,
-          title: book.title,
-          authors: book.authors,
-          description: book.description,
-          categories: book.categories
-        });
-
-        const currentGenresStr = (book.categories || []).sort().join('|');
-        const newGenresStr = classified.sort().join('|');
-
-        if (currentGenresStr !== newGenresStr && !(classified.length === 1 && classified[0] === DEFAULT_GENRE && currentGenresStr !== DEFAULT_GENRE)) {
-          onUpdateBook({
-            ...book,
-            categories: classified,
-            updatedAt: new Date().toISOString()
-          });
-          updatedCount++;
-        }
+        if (hasAssignedGenres(book.categories)) continue;
+        const genres = await autoClassifyBookGenres(book);
+        if (hasAssignedGenres(genres)) assignments.set(book.id, genres);
       }
 
-      setClassifySuccess(
-        updatedCount > 0
-          ? `Úspěšně zařazeno ${updatedCount} ${updatedCount === 1 ? 'kniha' : updatedCount >= 2 && updatedCount <= 4 ? 'knihy' : 'knih'} do žánrů dle Databáze knih!`
-          : 'Všechny knihy již mají přiřazené odpovídající žánry dle Databáze knih.'
-      );
+      const updatedCount = onAssignGenres(assignments);
+      setClassifySuccess(updatedCount > 0
+        ? `Počet knih s nově přiřazeným žánrem: ${updatedCount}.`
+        : 'Pro nezařazené knihy se nenašel nový žánr.');
 
       setTimeout(() => setClassifySuccess(null), 5000);
     } catch {
@@ -228,6 +213,7 @@ export const BookDatabase: React.FC<BookDatabaseProps> = ({
                   : 'text-gray-500 hover:text-gray-900'
               }`}
               title="Mřížka"
+              aria-label="Zobrazit knihy v mřížce"
             >
               <LayoutGrid className="w-4 h-4" />
             </button>
@@ -239,6 +225,7 @@ export const BookDatabase: React.FC<BookDatabaseProps> = ({
                   : 'text-gray-500 hover:text-gray-900'
               }`}
               title="Tabulka"
+              aria-label="Zobrazit knihy v tabulce"
             >
               <List className="w-4 h-4" />
             </button>
@@ -331,9 +318,20 @@ export const BookDatabase: React.FC<BookDatabaseProps> = ({
             type="text"
             value={filters.searchQuery}
             onChange={(e) => setFilters({ ...filters, searchQuery: e.target.value })}
-            placeholder="Vyhledat podle názvu knihy, jména autora nebo ISBN kódu..."
-            className="w-full pl-10 pr-4 py-2 border border-gray-300 rounded-xl text-sm text-gray-900 placeholder-gray-400 focus:ring-2 focus:ring-[#800020] focus:border-[#800020]"
+            placeholder="Hledej název, autora, ISBN, nakladatele nebo poznámku…"
+            aria-label="Hledat v knihovně"
+            className="w-full min-h-12 pl-10 pr-12 py-3 border border-gray-300 rounded-xl text-sm text-gray-900 placeholder-gray-400 focus:ring-2 focus:ring-[#800020] focus:border-[#800020]"
           />
+          {filters.searchQuery && (
+            <button
+              type="button"
+              onClick={() => setFilters({ ...filters, searchQuery: '' })}
+              className="absolute right-2 top-1/2 -translate-y-1/2 rounded-lg p-2 text-gray-500 hover:bg-gray-100"
+              aria-label="Vymazat hledání"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          )}
         </div>
 
         {/* Filters Grid */}

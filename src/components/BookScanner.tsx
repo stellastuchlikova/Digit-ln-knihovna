@@ -391,7 +391,7 @@ export const BookScanner: React.FC<BookScannerProps> = ({ books, onBookAdded, on
           Načtení a vložení nové knihy
         </h2>
         <p className="text-gray-500 text-xs sm:text-sm max-w-lg mx-auto">
-          Naskenujte čárový kód nebo tištěný text ISBN fotoaparátem, vyhledejte knihu podle názvu, nebo ji vložte ručně bez ISBN.
+          Vyfoťte čárový kód nebo vytištěné ISBN, vyhledejte knihu podle názvu, nebo ji vložte ručně bez ISBN.
         </p>
       </div>
 

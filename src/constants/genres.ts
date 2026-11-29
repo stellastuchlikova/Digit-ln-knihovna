@@ -92,124 +92,60 @@ export const PREDEFINED_GENRES: GenreOption[] = [
 
 export const DEFAULT_GENRE = '❓ Ostatní / Nezařazeno';
 
-/**
- * Maps raw input categories (e.g., from Google Books API or OpenLibrary) to predefined Czech genre labels with emojis.
- */
+// Match complete words or Czech word stems so e.g. "martial" does not match "art".
+const genreRules: ReadonlyArray<readonly [string, RegExp]> = [
+  ['scifi-fantasy', /\b(science fiction|sci fi|scifi|fantasy|fantastik\w*|fantastick\w*|vedeckofantastick\w*|dystopi\w*)\b/],
+  ['detektivky-thrillery', /\b(thrillers?|myster(y|ies)|detectives?|crime (fiction|novels?)|suspense|detektiv\w*|krimi\w*)\b/],
+  ['pro-deti-mladez', /\b(juvenile|children s (books|fiction|literature|stories)|fairy tales?|young adult|pohadk\w*|pro deti|pro mladez|detsk\w* (literatur\w*|kniz\w*))\b/],
+  ['edukacni-ucebni', /\b(education|study (guides?|aids)|textbooks?|teaching|ucebnic\w*|edukacn\w*|skript[ay]|vyukov\w*|pracovni sesit\w*)\b/],
+  ['historie-biografie', /\b(history|biograph\w*|autobiograph\w*|memoirs?|dejiny|historie|biografi\w*|zivotopis\w*|pameti)\b/],
+  ['osobni-rozvoj', /\b(self help|psychology|health|cooking|cookbooks?|body mind|osobni rozvoj|psychologi\w*|dusevni zdravi|zdravi|kuchar\w*|rodicovstv\w*|motivacn\w*)\b/],
+  ['umeni-kultura', /\b(arts?|music|performing arts|architecture|design|umeleck\w*|umeni|hudb\w*|divadl\w*|film\w*|architektur\w*|kultur\w*|basn\w*|poezi\w*|poetry)\b/],
+  ['naucna-odborna', /\b(nonfiction|non fiction|science(?! fiction)|technology|computers?|business|economics|philosophy|nature|naucn\w*|odborn\w*|ved[ay]|vedeck\w*|technik\w*|ekonomi\w*|filozofi\w*|prirod\w*|informatik\w*)\b/]
+];
+const fictionRule = /\b(fiction|novels?|roman[yue]?|beletri\w*|povidk\w*|dobrodruzn\w* pribeh\w*)\b/;
+const specificFictionGenres = new Set(['scifi-fantasy', 'detektivky-thrillery', 'pro-deti-mladez']);
+
+function normalizeCategory(value: string): string {
+  return value.toLowerCase().normalize('NFD').replace(/\p{Diacritic}/gu, '')
+    .replace(/[^a-z0-9]+/g, ' ').trim();
+}
+
+export function hasAssignedGenres(categories?: string[]): boolean {
+  const unassigned = normalizeCategory(DEFAULT_GENRE);
+  return categories?.some(category => {
+    const normalized = normalizeCategory(category);
+    return normalized !== '' && normalized !== unassigned;
+  }) ?? false;
+}
+
+/** Maps source metadata to the Czech labels used by the catalogue. */
 export function mapCategoriesToPredefinedGenres(rawCategories: string[]): string[] {
-  if (!rawCategories || rawCategories.length === 0) {
-    return [DEFAULT_GENRE];
-  }
+  const genreIds = new Set<string>();
+  let genericFiction = false;
 
-  const result = new Set<string>();
-
-  for (const rawCat of rawCategories) {
-    const lower = rawCat.toLowerCase().trim();
-
-    // Already a predefined genre or starts with emoji?
-    const existingMatch = PREDEFINED_GENRES.find(
-      g => g.label.toLowerCase() === lower || g.name.toLowerCase() === lower
-    );
-    if (existingMatch) {
-      result.add(existingMatch.label);
+  for (const rawCategory of rawCategories) {
+    const category = normalizeCategory(rawCategory);
+    const existing = PREDEFINED_GENRES.find(genre => normalizeCategory(genre.name) === category);
+    if (existing) {
+      if (existing.label !== DEFAULT_GENRE) genreIds.add(existing.id);
       continue;
     }
 
-    // Mapping logic
-    if (
-      lower.includes('science fiction') ||
-      lower.includes('sci-fi') ||
-      lower.includes('fantasy') ||
-      lower.includes('dystopian') ||
-      lower.includes('magic') ||
-      lower.includes('space')
-    ) {
-      result.add('🚀 Sci-fi & Fantasy');
-    } else if (
-      lower.includes('thriller') ||
-      lower.includes('mystery') ||
-      lower.includes('detective') ||
-      lower.includes('crime') ||
-      lower.includes('suspense') ||
-      lower.includes('detektivk') ||
-      lower.includes('krimi')
-    ) {
-      result.add('🔍 Detektivky & Thrillery');
-    } else if (
-      lower.includes('juvenile') ||
-      lower.includes('children') ||
-      lower.includes('young adult') ||
-      lower.includes('pohádk') ||
-      lower.includes('mládež') ||
-      lower.includes('děti')
-    ) {
-      result.add('🧸 Pro děti & Mládež');
-    } else if (
-      lower.includes('education') ||
-      lower.includes('study') ||
-      lower.includes('textbook') ||
-      lower.includes(' učebnic') ||
-      lower.includes('skripta')
-    ) {
-      result.add('🎓 Edukační & Učební literatura');
-    } else if (
-      lower.includes('history') ||
-      lower.includes('biography') ||
-      lower.includes('autobiography') ||
-      lower.includes('memoir') ||
-      lower.includes('histor') ||
-      lower.includes('životopis')
-    ) {
-      result.add('📜 Historie & Biografie');
-    } else if (
-      lower.includes('self-help') ||
-      lower.includes('psychology') ||
-      lower.includes('health') ||
-      lower.includes('cooking') ||
-      lower.includes('body') ||
-      lower.includes('mind') ||
-      lower.includes('rozvoj') ||
-      lower.includes('zdraví') ||
-      lower.includes('kuchař')
-    ) {
-      result.add('🧘 Osobní rozvoj & Životní styl');
-    } else if (
-      lower.includes('art') ||
-      lower.includes('music') ||
-      lower.includes('performing') ||
-      lower.includes('architecture') ||
-      lower.includes('design') ||
-      lower.includes('umění') ||
-      lower.includes('hudba')
-    ) {
-      result.add('🎨 Umění & Kultura');
-    } else if (
-      lower.includes('science') ||
-      lower.includes('technology') ||
-      lower.includes('computers') ||
-      lower.includes('business') ||
-      lower.includes('economics') ||
-      lower.includes('philosophy') ||
-      lower.includes('nature') ||
-      lower.includes('nauč') ||
-      lower.includes('věda')
-    ) {
-      result.add('💡 Naučná & Odborná literatura');
-    } else if (
-      lower.includes('fiction') ||
-      lower.includes('novel') ||
-      lower.includes('román') ||
-      lower.includes('beletrie') ||
-      lower.includes('literatura')
-    ) {
-      result.add('📖 Romány & Beletrie');
+    const isFiction = fictionRule.test(category) && !/\bnon fiction\b/.test(category);
+    for (const [id, pattern] of genreRules) {
+      if ((!isFiction || specificFictionGenres.has(id)) && pattern.test(category)) genreIds.add(id);
     }
+    genericFiction ||= isFiction;
   }
 
-  if (result.size === 0) {
-    result.add(DEFAULT_GENRE);
+  if (genericFiction && ![...genreIds].some(id => specificFictionGenres.has(id))) {
+    genreIds.add('roman-beletrie');
   }
 
-  return Array.from(result);
+  return genreIds.size > 0
+    ? PREDEFINED_GENRES.filter(genre => genreIds.has(genre.id)).map(genre => genre.label)
+    : [DEFAULT_GENRE];
 }
 
 /**

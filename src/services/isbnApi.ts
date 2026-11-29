@@ -1,5 +1,5 @@
 import type { Book } from '../types/book';
-import { mapCategoriesToPredefinedGenres, DEFAULT_GENRE } from '../constants/genres';
+import { mapCategoriesToPredefinedGenres, hasAssignedGenres } from '../constants/genres';
 import { findBookDescription } from './bookDescriptions';
 
 async function fetchWithTimeout(url: string, timeoutMs = 7000): Promise<Response> {
@@ -24,6 +24,8 @@ export const KNIHOVNY_CZ_FIELDS = [
   'issns',
   'cnb',
   'formats',
+  'subjects',
+  'subjectsExtended',
   'summary',
   'description',
   'notes'
@@ -148,6 +150,12 @@ export function parsePageCountFromPhysicalDescriptions(physicalDescriptions?: st
   return undefined;
 }
 
+function catalogHeadings(headings: unknown): string[] {
+  return Array.isArray(headings)
+    ? headings.flat().filter((heading: unknown): heading is string => typeof heading === 'string')
+    : [];
+}
+
 /**
  * Parses raw Knihovny.cz API JSON response record into a Partial<Book>.
  */
@@ -166,12 +174,21 @@ export function parseKnihovnyCzRecord(record: any, targetIsbn13: string): Partia
   const publishedDate = parseYearFromPublicationDates(record.publicationDates);
   const pageCount = parsePageCountFromPhysicalDescriptions(record.physicalDescriptions);
   const description = extractDescriptionFromKnihovnyRecord(record);
+  // MARC genre/form headings identify what the book is; topical headings describe its content.
+  const genreHeadings: unknown[] = Array.isArray(record.subjectsExtended)
+    ? record.subjectsExtended
+      .filter((subject: { type?: string } | null) => subject?.type === 'genre/form')
+      .map((subject: { heading?: unknown }) => subject.heading)
+    : [];
+  const genres = mapCategoriesToPredefinedGenres(catalogHeadings(genreHeadings));
 
   return {
     isbn: targetIsbn13,
     title,
     authors,
-    categories: [DEFAULT_GENRE],
+    categories: hasAssignedGenres(genres)
+      ? genres
+      : mapCategoriesToPredefinedGenres(catalogHeadings(record.subjects)),
     publishedDate,
     publisher,
     description,
@@ -431,59 +448,68 @@ export async function fetchBookByIsbn(isbn: string): Promise<Partial<Book> | nul
     };
   };
 
-  try {
-    if (!bookResult) {
-      // 2. Fallback: Google Books API with exact isbn:
-      const googleRes = await fetchWithTimeout(`https://www.googleapis.com/books/v1/volumes?q=isbn:${cleanIsbn}`);
-      if (googleRes.ok) {
-        const data = await googleRes.json();
-        if (data.totalItems > 0 && data.items && data.items.length > 0) {
-          bookResult = parseGoogleBook(data.items[0]);
-        }
-      }
-    }
+  if (!hasAssignedGenres(bookResult?.categories)) {
+    const fetchGoogleBook = async (query: string): Promise<Partial<Book> | null> => {
+      try {
+        const response = await fetchWithTimeout(
+          `https://www.googleapis.com/books/v1/volumes?q=${encodeURIComponent(query)}`
+        );
+        if (!response.ok) return null;
 
-    if (!bookResult) {
-      // 2b. Fallback Google Books search without isbn: prefix
-      const googleResGeneral = await fetchWithTimeout(`https://www.googleapis.com/books/v1/volumes?q=${cleanIsbn}`);
-      if (googleResGeneral.ok) {
-        const data = await googleResGeneral.json();
-        if (data.totalItems > 0 && data.items && data.items.length > 0) {
-          bookResult = parseGoogleBook(data.items[0]);
-        }
+        const data = await response.json();
+        const exactMatch = data.items?.find((item: any) =>
+          item.volumeInfo?.industryIdentifiers?.some((id: any) =>
+            (id.type === 'ISBN_13' || id.type === 'ISBN_10') &&
+            typeof id.identifier === 'string' &&
+            toIsbn13(id.identifier) === toIsbn13(cleanIsbn)
+          )
+        );
+        return exactMatch ? parseGoogleBook(exactMatch) : null;
+      } catch {
+        return null;
       }
-    }
+    };
 
-    if (!bookResult) {
-      // 3. Fallback to Open Library API
+    let googleBook = await fetchGoogleBook(`isbn:${cleanIsbn}`);
+    if (!bookResult && !googleBook) googleBook = await fetchGoogleBook(cleanIsbn);
+    if (bookResult && googleBook && hasAssignedGenres(googleBook.categories)) {
+      bookResult.categories = googleBook.categories;
+    } else {
+      bookResult ??= googleBook;
+    }
+  }
+
+  if (!hasAssignedGenres(bookResult?.categories)) {
+    try {
       const openLibRes = await fetchWithTimeout(`https://openlibrary.org/api/books?bibkeys=ISBN:${cleanIsbn}&format=json&jscmd=data`);
       if (openLibRes.ok) {
         const openLibData = await openLibRes.json();
-        const bookKey = `ISBN:${cleanIsbn}`;
-        if (openLibData[bookKey]) {
-          const item = openLibData[bookKey];
-          const authors = item.authors ? item.authors.map((a: { name: string }) => a.name) : ['Neznámý autor'];
-          const rawCategories = item.subjects ? item.subjects.map((s: { name: string }) => s.name) : [];
-          const mappedCategories = mapCategoriesToPredefinedGenres(rawCategories);
-          const coverUrl = item.cover?.medium || item.cover?.large || item.cover?.small;
-
-          bookResult = {
-            isbn: cleanIsbn,
-            title: item.title || '',
-            authors,
-            categories: mappedCategories,
-            publishedDate: item.publish_date || '',
-            publisher: item.publishers ? item.publishers.map((p: { name: string }) => p.name).join(', ') : '',
-            description: typeof item.notes === 'string' ? item.notes : '',
-            coverUrl,
-            pageCount: item.number_of_pages,
-            language: 'cs'
-          };
+        const item = openLibData[`ISBN:${cleanIsbn}`];
+        if (item) {
+          const categories = mapCategoriesToPredefinedGenres(
+            (item.subjects ?? []).map((subject: { name: string }) => subject.name)
+          );
+          if (bookResult) {
+            bookResult.categories = categories;
+          } else {
+            bookResult = {
+              isbn: cleanIsbn,
+              title: item.title || '',
+              authors: item.authors ? item.authors.map((a: { name: string }) => a.name) : ['Neznámý autor'],
+              categories,
+              publishedDate: item.publish_date || '',
+              publisher: item.publishers ? item.publishers.map((p: { name: string }) => p.name).join(', ') : '',
+              description: typeof item.notes === 'string' ? item.notes : '',
+              coverUrl: item.cover?.medium || item.cover?.large || item.cover?.small,
+              pageCount: item.number_of_pages,
+              language: 'cs'
+            };
+          }
         }
       }
+    } catch {
+      // Keep any metadata already found when Open Library is unavailable.
     }
-  } catch (error) {
-    console.error('Chyba při stahování informací o knize podle ISBN:', error);
   }
 
   if (bookResult) {
